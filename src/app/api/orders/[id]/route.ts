@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { requireAdmin } from "@/lib/auth";
 import { OrderStatus, PaymentStatus } from "@prisma/client";
 import type { TrackingMilestone } from "@/lib/types";
@@ -40,6 +41,13 @@ export async function GET(
 
   try {
     const { id } = await context.params;
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const order = state.orders.find((o) => o.id === id);
+      if (!order) return NextResponse.json({ error: "Order not found." }, { status: 404 });
+      return NextResponse.json({ order });
+    }
+
     const order = await prisma.order.findUnique({
       where: { id },
       include: { items: true, payment: true, customer: true },
@@ -64,6 +72,58 @@ export async function PATCH(
   try {
     const { id } = await context.params;
     const body = await req.json();
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const idx = state.orders.findIndex((o) => o.id === id);
+      if (idx === -1) return NextResponse.json({ error: "Order not found." }, { status: 404 });
+      const existing = state.orders[idx];
+
+      const nextStatus =
+        body.status &&
+        ["PENDING", "CONFIRMED", "PREPARING", "SHIPPED", "DELIVERED", "CANCELLED"].includes(body.status)
+          ? (body.status as OrderStatus)
+          : (existing.status as OrderStatus);
+
+      const nextPaymentStatus =
+        body.paymentStatus &&
+        ["PENDING", "PAID", "FAILED", "REFUNDED"].includes(body.paymentStatus)
+          ? (body.paymentStatus as PaymentStatus)
+          : nextStatus === "DELIVERED" && existing.paymentStatus === "PENDING"
+          ? "PAID"
+          : existing.paymentStatus;
+
+      const updatedHistory = [...(existing.trackingHistory || [])];
+      if (nextStatus !== existing.status) {
+        const meta = STATUS_LABELS[nextStatus];
+        updatedHistory.push({
+          status: nextStatus,
+          label: meta.label,
+          note: body.statusNote ? String(body.statusNote) : meta.note,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (nextStatus === "CANCELLED" && existing.status !== "CANCELLED") {
+        for (const item of existing.items) {
+          if (item.productId) {
+            const prod = state.products.find((p) => p.id === item.productId);
+            if (prod) prod.stock += item.quantity;
+          }
+        }
+      }
+
+      const updated = {
+        ...existing,
+        status: nextStatus,
+        paymentStatus: nextPaymentStatus,
+        notes: body.notes !== undefined ? body.notes : existing.notes,
+        trackingHistory: updatedHistory,
+      };
+      state.orders[idx] = updated;
+      await saveKvState(state);
+      return NextResponse.json({ order: updated });
+    }
 
     const existing = await prisma.order.findUnique({
       where: { id },
@@ -103,7 +163,6 @@ export async function PATCH(
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      // Restore stock if transitioning into CANCELLED from a non-cancelled state
       if (nextStatus === OrderStatus.CANCELLED && existing.status !== OrderStatus.CANCELLED) {
         for (const item of existing.items) {
           if (item.productId) {

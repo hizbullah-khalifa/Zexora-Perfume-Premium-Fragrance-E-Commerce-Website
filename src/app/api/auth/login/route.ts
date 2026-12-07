@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 import { ADMIN_COOKIE_NAME, signAdminToken } from "@/lib/auth";
 
 export async function POST(req: NextRequest) {
@@ -16,16 +17,37 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const user = await prisma.user.findUnique({ where: { email } });
-    if (!user || (user.role !== "ADMIN" && user.role !== "EDITOR")) {
-      return NextResponse.json(
-        { error: "Invalid administrator credentials." },
-        { status: 401 }
-      );
+    let userPayload: { id: string; email: string; name: string; role: string } | null = null;
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      if (email === "admin@zexora.com") {
+        const isValid = await bcrypt.compare(password, state.adminPasswordHash);
+        if (isValid) {
+          userPayload = {
+            id: "admin-kv-1",
+            email: "admin@zexora.com",
+            name: "Hizbullah Khalifa",
+            role: "ADMIN",
+          };
+        }
+      }
+    } else {
+      const user = await prisma.user.findUnique({ where: { email } });
+      if (user && (user.role === "ADMIN" || user.role === "EDITOR")) {
+        const isValid = await bcrypt.compare(password, user.passwordHash);
+        if (isValid) {
+          userPayload = {
+            id: user.id,
+            email: user.email,
+            name: user.name,
+            role: user.role,
+          };
+        }
+      }
     }
 
-    const isValid = await bcrypt.compare(password, user.passwordHash);
-    if (!isValid) {
+    if (!userPayload) {
       return NextResponse.json(
         { error: "Invalid administrator credentials." },
         { status: 401 }
@@ -33,20 +55,13 @@ export async function POST(req: NextRequest) {
     }
 
     const token = await signAdminToken({
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
+      userId: userPayload.id,
+      email: userPayload.email,
+      name: userPayload.name,
+      role: userPayload.role,
     });
 
-    const response = NextResponse.json({
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-      },
-    });
+    const response = NextResponse.json({ user: userPayload });
 
     response.cookies.set(ADMIN_COOKIE_NAME, token, {
       httpOnly: true,

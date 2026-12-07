@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 
 export async function POST(req: NextRequest) {
   try {
@@ -11,11 +12,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Enter a privilege code." }, { status: 400 });
     }
 
-    const coupon = await prisma.coupon.findUnique({ where: { code } });
+    const coupon = hasPostgresDatabase()
+      ? await prisma.coupon.findUnique({ where: { code } })
+      : (await getKvState()).coupons.find((c) => c.code === code) ?? null;
+
     if (!coupon || !coupon.active) {
       return NextResponse.json({ error: "This privilege code is invalid or inactive." }, { status: 404 });
     }
-    if (coupon.expiresAt && coupon.expiresAt < new Date()) {
+    if (coupon.expiresAt && new Date(coupon.expiresAt) < new Date()) {
       return NextResponse.json({ error: "This privilege code has expired." }, { status: 400 });
     }
     if (coupon.maxUses !== null && coupon.usedCount >= coupon.maxUses) {

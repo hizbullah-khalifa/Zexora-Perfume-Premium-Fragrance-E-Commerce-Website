@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,6 +13,23 @@ export async function GET(req: NextRequest) {
         { error: "Please provide an Order Number or Tracking Code." },
         { status: 400 }
       );
+    }
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const order = state.orders.find(
+        (o) =>
+          (o.orderNumber.toLowerCase() === code.toLowerCase() ||
+            o.trackingCode.toLowerCase() === code.toLowerCase()) &&
+          (!email || o.customerEmail.toLowerCase() === email)
+      );
+      if (!order) {
+        return NextResponse.json(
+          { error: "No matching order found. Please verify your Order Number or Tracking Code." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({ order });
     }
 
     const order = await prisma.order.findFirst({

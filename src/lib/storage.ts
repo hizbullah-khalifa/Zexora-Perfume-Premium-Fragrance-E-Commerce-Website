@@ -1,7 +1,8 @@
 import crypto from "crypto";
 import fs from "fs/promises";
 import path from "path";
-import { prisma } from "./prisma";
+import { hasPostgresDatabase, prisma } from "./prisma";
+import { hasUpstashKv, kvStoreMedia } from "./kv-store";
 
 export const UPLOAD_DIR = process.env.VERCEL
   ? path.join("/tmp", "zexora-uploads")
@@ -10,7 +11,7 @@ export const UPLOAD_DIR = process.env.VERCEL
 export interface UploadedImageResult {
   url: string;
   filename: string;
-  provider: "CLOUDINARY" | "LOCAL";
+  provider: "CLOUDINARY" | "UPSTASH_KV" | "LOCAL";
   sizeBytes: number;
   mimeType: string;
 }
@@ -28,11 +29,12 @@ export async function uploadImageAsset(file: File): Promise<UploadedImageResult>
   const buffer = Buffer.from(arrayBuffer);
   const mimeType = file.type || "image/jpeg";
   const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "jpg";
-  const safeBase = file.name
-    .replace(/\.[^/.]+$/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .slice(0, 40) || "zexora-asset";
+  const safeBase =
+    file.name
+      .replace(/\.[^/.]+$/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .slice(0, 40) || "zexora-asset";
   const filename = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}-${safeBase}.${ext}`;
 
   if (isCloudinaryConfigured()) {
@@ -46,11 +48,7 @@ export async function uploadImageAsset(file: File): Promise<UploadedImageResult>
     const signature = crypto.createHash("sha1").update(toSign).digest("hex");
 
     const formData = new FormData();
-    formData.append(
-      "file",
-      new Blob([buffer], { type: mimeType }),
-      filename
-    );
+    formData.append("file", new Blob([buffer], { type: mimeType }), filename);
     formData.append("api_key", apiKey);
     formData.append("timestamp", String(timestamp));
     formData.append("folder", folder);
@@ -67,16 +65,18 @@ export async function uploadImageAsset(file: File): Promise<UploadedImageResult>
     }
 
     const data = (await response.json()) as { secure_url: string };
-    await prisma.mediaAsset.create({
-      data: {
-        filename,
-        originalName: file.name,
-        mimeType,
-        sizeBytes: buffer.length,
-        url: data.secure_url,
-        provider: "CLOUDINARY",
-      },
-    });
+    if (hasPostgresDatabase()) {
+      await prisma.mediaAsset.create({
+        data: {
+          filename,
+          originalName: file.name,
+          mimeType,
+          sizeBytes: buffer.length,
+          url: data.secure_url,
+          provider: "CLOUDINARY",
+        },
+      });
+    }
 
     return {
       url: data.secure_url,
@@ -87,22 +87,36 @@ export async function uploadImageAsset(file: File): Promise<UploadedImageResult>
     };
   }
 
-  // Persistent local storage served reliably via /api/media/[filename]
+  // Upstash KV storage when running on serverless without local persistent disk
+  if (hasUpstashKv() && !hasPostgresDatabase()) {
+    await kvStoreMedia(filename, mimeType, buffer.toString("base64"));
+    return {
+      url: `/api/media/${filename}`,
+      filename,
+      provider: "UPSTASH_KV",
+      sizeBytes: buffer.length,
+      mimeType,
+    };
+  }
+
+  // Persistent local storage served via /api/media/[filename]
   await fs.mkdir(UPLOAD_DIR, { recursive: true });
   const filePath = path.join(UPLOAD_DIR, filename);
   await fs.writeFile(filePath, buffer);
 
   const url = `/api/media/${filename}`;
-  await prisma.mediaAsset.create({
-    data: {
-      filename,
-      originalName: file.name,
-      mimeType,
-      sizeBytes: buffer.length,
-      url,
-      provider: "LOCAL",
-    },
-  });
+  if (hasPostgresDatabase()) {
+    await prisma.mediaAsset.create({
+      data: {
+        filename,
+        originalName: file.name,
+        mimeType,
+        sizeBytes: buffer.length,
+        url,
+        provider: "LOCAL",
+      },
+    });
+  }
 
   return {
     url,

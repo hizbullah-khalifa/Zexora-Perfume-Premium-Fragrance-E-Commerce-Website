@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node scripts/dev-with-db.mjs",
     "dev:next": "next dev",
-    "build": "npx prisma generate && next build",
+    "build": "npx prisma generate && node scripts/vercel-db-init.mjs && next build",
     "start": "next start",
     "lint": "eslint",
     "postinstall": "prisma generate",

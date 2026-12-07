@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { getAdminSession, requireAdmin } from "@/lib/auth";
 import { getCollections } from "@/lib/store-queries";
 import { slugify } from "@/lib/format";
@@ -29,6 +30,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Category name is required." }, { status: 400 });
     }
     const slug = slugify(body.slug || name);
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const category = {
+        id: `cat-${Date.now()}`,
+        name,
+        slug,
+        subtitle: body.subtitle || null,
+        description: body.description || null,
+        imageUrl: body.imageUrl || "/images/collection-men.jpg",
+        isFeatured: body.isFeatured !== undefined ? Boolean(body.isFeatured) : true,
+        displayOrder: Number(body.displayOrder) || 0,
+        published: body.published !== undefined ? Boolean(body.published) : true,
+      };
+      state.categories.push(category);
+      await saveKvState(state);
+      revalidateStorefront();
+      return NextResponse.json({ category }, { status: 201 });
+    }
+
     const category = await prisma.category.create({
       data: {
         name,

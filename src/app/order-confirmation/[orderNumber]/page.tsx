@@ -3,7 +3,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { CheckCircle2, PackageSearch, Sparkles } from "lucide-react";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 import { getSiteSettings } from "@/lib/store-queries";
 import { formatDateShort, formatPrice } from "@/lib/format";
 import { StoreShell } from "@/components/store/StoreShell";
@@ -23,13 +24,13 @@ export default async function OrderConfirmationPage({
   const { orderNumber } = await params;
   const decodedOrderNumber = decodeURIComponent(orderNumber);
 
-  const [order, settings] = await Promise.all([
-    prisma.order.findUnique({
-      where: { orderNumber: decodedOrderNumber },
-      include: { items: true },
-    }),
-    getSiteSettings(),
-  ]);
+  const settings = await getSiteSettings();
+  const order = hasPostgresDatabase()
+    ? await prisma.order.findUnique({
+        where: { orderNumber: decodedOrderNumber },
+        include: { items: true },
+      })
+    : (await getKvState()).orders.find((o) => o.orderNumber === decodedOrderNumber) ?? null;
 
   if (!order) {
     return (
@@ -53,7 +54,6 @@ export default async function OrderConfirmationPage({
   return (
     <StoreShell>
       <div className="max-w-4xl mx-auto px-6 py-14 lg:py-20 space-y-8">
-        {/* Confirmation Banner */}
         <div className="bg-[#101010] text-[#F8F5EF] p-8 sm:p-12 border border-[#C8A96B]/40 text-center space-y-4">
           <CheckCircle2 className="w-12 h-12 text-[#C8A96B] mx-auto" />
           <span className="inline-block text-[11px] uppercase tracking-[0.3em] text-[#C8A96B]">
@@ -86,7 +86,6 @@ export default async function OrderConfirmationPage({
           </div>
         </div>
 
-        {/* Details Grid */}
         <div className="bg-[#FFFFFF] border border-[#E8DFD2] p-6 sm:p-10 space-y-8">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 pb-6 border-b border-[#E8DFD2] text-sm">
             <div>

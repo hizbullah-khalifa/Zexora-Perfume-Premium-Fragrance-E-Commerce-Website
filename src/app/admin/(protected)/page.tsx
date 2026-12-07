@@ -1,6 +1,7 @@
 import React from "react";
 import Link from "next/link";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, hasUpstashKv } from "@/lib/kv-store";
 import { formatDateShort, formatPrice } from "@/lib/format";
 import { isCloudinaryConfigured } from "@/lib/storage";
 import {
@@ -17,8 +18,31 @@ import {
 export const dynamic = "force-dynamic";
 
 export default async function AdminOverviewPage() {
-  const [orders, totalProducts, publishedProducts, lowStockCount, unreadMessages] =
-    await Promise.all([
+  let orders: Array<{
+    id: string;
+    orderNumber: string;
+    customerName: string;
+    customerEmail: string;
+    totalAmount: number;
+    status: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    createdAt: Date | string;
+  }> = [];
+  let totalProducts = 0;
+  let publishedProducts = 0;
+  let lowStockCount = 0;
+  let unreadMessages = 0;
+
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    orders = state.orders;
+    totalProducts = state.products.length;
+    publishedProducts = state.products.filter((p) => p.published).length;
+    lowStockCount = state.products.filter((p) => p.stock <= 10).length;
+    unreadMessages = state.messages.filter((m) => m.status === "NEW").length;
+  } else {
+    const [dbOrders, tp, pp, ls, um] = await Promise.all([
       prisma.order.findMany({
         orderBy: { createdAt: "desc" },
         include: { items: true },
@@ -28,6 +52,12 @@ export default async function AdminOverviewPage() {
       prisma.product.count({ where: { stock: { lte: 10 } } }),
       prisma.contactMessage.count({ where: { status: "NEW" } }),
     ]);
+    orders = dbOrders;
+    totalProducts = tp;
+    publishedProducts = pp;
+    lowStockCount = ls;
+    unreadMessages = um;
+  }
 
   const nonCancelled = orders.filter((o) => o.status !== "CANCELLED");
   const totalRevenue = Number(
@@ -38,7 +68,6 @@ export default async function AdminOverviewPage() {
   ).length;
   const completedOrders = orders.filter((o) => o.status === "DELIVERED").length;
 
-  // Build 14-day revenue analytics
   const dailyMap = new Map<string, { label: string; revenue: number; count: number }>();
   for (let i = 13; i >= 0; i--) {
     const d = new Date();
@@ -51,7 +80,7 @@ export default async function AdminOverviewPage() {
     });
   }
   for (const o of nonCancelled) {
-    const key = o.createdAt.toISOString().slice(0, 10);
+    const key = new Date(o.createdAt).toISOString().slice(0, 10);
     const entry = dailyMap.get(key);
     if (entry) {
       entry.revenue = Number((entry.revenue + o.totalAmount).toFixed(2));
@@ -65,7 +94,6 @@ export default async function AdminOverviewPage() {
 
   return (
     <div className="space-y-8">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <span className="text-[11px] uppercase tracking-[0.26em] text-[#A68648] font-semibold">
@@ -92,7 +120,6 @@ export default async function AdminOverviewPage() {
         </div>
       </div>
 
-      {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-5">
         <div className="bg-[#101010] text-[#F8F5EF] p-6 border border-[#C8A96B]/30">
           <div className="flex items-center justify-between mb-3">
@@ -162,9 +189,7 @@ export default async function AdminOverviewPage() {
         </div>
       </div>
 
-      {/* Analytics + Status Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* 14-Day Sales Analytics */}
         <div className="lg:col-span-8 bg-[#FFFFFF] border border-[#E8DFD2] p-6 sm:p-7">
           <div className="flex items-center justify-between mb-6">
             <div>
@@ -210,7 +235,6 @@ export default async function AdminOverviewPage() {
           </div>
         </div>
 
-        {/* Atelier Operations Summary */}
         <div className="lg:col-span-4 bg-[#FFFFFF] border border-[#E8DFD2] p-6 sm:p-7 flex flex-col justify-between space-y-5">
           <div>
             <span className="text-[10px] uppercase tracking-[0.22em] text-[#A68648] font-semibold">
@@ -223,9 +247,23 @@ export default async function AdminOverviewPage() {
 
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between p-3 bg-[#F8F5EF] border border-[#E8DFD2]">
+              <span className="text-[#101010]/75">Database Engine</span>
+              <span className="text-xs font-semibold uppercase tracking-wider text-[#A68648]">
+                {hasPostgresDatabase()
+                  ? "PostgreSQL"
+                  : hasUpstashKv()
+                  ? "Upstash Cloud KV"
+                  : "Seed Mode"}
+              </span>
+            </div>
+            <div className="flex items-center justify-between p-3 bg-[#F8F5EF] border border-[#E8DFD2]">
               <span className="text-[#101010]/75">Media Storage</span>
               <span className="text-xs font-semibold uppercase tracking-wider text-[#A68648]">
-                {isCloudinaryConfigured() ? "Cloudinary Cloud" : "Local Persistent"}
+                {isCloudinaryConfigured()
+                  ? "Cloudinary Cloud"
+                  : hasUpstashKv() && !hasPostgresDatabase()
+                  ? "Upstash KV Media"
+                  : "Local Persistent"}
               </span>
             </div>
             <div className="flex items-center justify-between p-3 bg-[#F8F5EF] border border-[#E8DFD2]">
@@ -257,7 +295,6 @@ export default async function AdminOverviewPage() {
         </div>
       </div>
 
-      {/* Recent Transactions */}
       <div className="bg-[#FFFFFF] border border-[#E8DFD2] p-6 sm:p-7">
         <div className="flex items-center justify-between mb-6">
           <div>

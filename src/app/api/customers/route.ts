@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 import { requireAdmin } from "@/lib/auth";
 
 export async function GET() {
@@ -7,6 +8,11 @@ export async function GET() {
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      return NextResponse.json({ customers: state.customers });
+    }
+
     const customers = await prisma.customer.findMany({
       orderBy: { totalSpent: "desc" },
       include: {

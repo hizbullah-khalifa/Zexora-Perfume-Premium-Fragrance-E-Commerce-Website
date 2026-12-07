@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { getAdminSession, requireAdmin } from "@/lib/auth";
 import { getProducts } from "@/lib/store-queries";
 import { computeDiscountPercent, slugify } from "@/lib/format";
 import { revalidateStorefront } from "@/lib/revalidate";
 import { GenderLine } from "@prisma/client";
+import type { ProductDTO } from "@/lib/types";
 
 export async function GET(req: NextRequest) {
   try {
@@ -51,22 +53,16 @@ export async function POST(req: NextRequest) {
     }
 
     const baseSlug = slugify(body.slug || name) || `parfum-${Date.now()}`;
-    const existingSlug = await prisma.product.findUnique({ where: { slug: baseSlug } });
-    const slug = existingSlug ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}` : baseSlug;
-
-    const skuInput = typeof body.sku === "string" && body.sku.trim() ? body.sku.trim().toUpperCase() : null;
-    const sku = skuInput || `ZEX-${slug.slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
-
     const originalPrice =
       body.originalPrice && Number(body.originalPrice) > price
         ? Number(body.originalPrice)
         : null;
     const discountPercent = computeDiscountPercent(price, originalPrice);
 
-    const genderLine: GenderLine =
+    const genderLine: "MEN" | "WOMEN" | "GIFT" =
       body.genderLine && ["MEN", "WOMEN", "GIFT"].includes(String(body.genderLine).toUpperCase())
-        ? (String(body.genderLine).toUpperCase() as GenderLine)
-        : GenderLine.MEN;
+        ? (String(body.genderLine).toUpperCase() as "MEN" | "WOMEN" | "GIFT")
+        : "MEN";
 
     const parseNotes = (val: unknown): string[] => {
       if (Array.isArray(val)) return val.map((x) => String(x).trim()).filter(Boolean);
@@ -76,11 +72,12 @@ export async function POST(req: NextRequest) {
       return [];
     };
 
-    const rawImages: Array<{ url: string; alt?: string; isPrimary?: boolean }> = Array.isArray(body.images) && body.images.length > 0
-      ? body.images
-      : body.imageUrl
-      ? [{ url: String(body.imageUrl), alt: name, isPrimary: true }]
-      : [{ url: "/images/noir-oud-imperial.jpg", alt: name, isPrimary: true }];
+    const rawImages: Array<{ url: string; alt?: string; isPrimary?: boolean }> =
+      Array.isArray(body.images) && body.images.length > 0
+        ? body.images
+        : body.imageUrl
+        ? [{ url: String(body.imageUrl), alt: name, isPrimary: true }]
+        : [{ url: "/images/noir-oud-imperial.jpg", alt: name, isPrimary: true }];
 
     const stock = body.stock !== undefined ? Math.max(0, Number(body.stock) || 0) : 25;
 
@@ -101,7 +98,6 @@ export async function POST(req: NextRequest) {
               price: Math.round(price * 0.78),
               originalPrice: originalPrice ? Math.round(originalPrice * 0.78) : null,
               stock,
-              sku: `${sku}-050`,
             },
             {
               sizeLabel: "100 ml",
@@ -109,13 +105,90 @@ export async function POST(req: NextRequest) {
               price,
               originalPrice,
               stock,
-              sku: `${sku}-100`,
             },
           ];
 
     const categoryIds: string[] = Array.isArray(body.categoryIds) ? body.categoryIds : [];
 
-    // Ensure primary gender category is linked if no categories passed or link matching slug
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const existsSlug = state.products.some((p) => p.slug === baseSlug);
+      const slug = existsSlug ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}` : baseSlug;
+      const skuInput = typeof body.sku === "string" && body.sku.trim() ? body.sku.trim().toUpperCase() : null;
+      const sku = skuInput || `ZEX-${slug.slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+
+      const matchedCats = categoryIds.length
+        ? state.categories.filter((c) => categoryIds.includes(c.id))
+        : state.categories.filter(
+            (c) => c.slug === genderLine.toLowerCase().replace("gift", "gift-collection")
+          );
+
+      const now = new Date().toISOString();
+      const created: ProductDTO = {
+        id: `prod-${Date.now()}`,
+        name,
+        slug,
+        subtitle: body.subtitle || "Extrait de Parfum",
+        description:
+          body.description ||
+          `${name} is an elevated ZEXORA composition crafted with rare absolutes for enduring projection and luxury poise.`,
+        editorialStory: body.editorialStory || null,
+        fragranceFamily: body.fragranceFamily || "Woody Amber Oriental",
+        concentration: body.concentration || "Extrait de Parfum",
+        genderLine,
+        topNotes: parseNotes(body.topNotes).length ? parseNotes(body.topNotes) : ["Calabrian Bergamot", "Saffron"],
+        heartNotes: parseNotes(body.heartNotes).length ? parseNotes(body.heartNotes) : ["Centifolia Rose", "Florentine Iris"],
+        baseNotes: parseNotes(body.baseNotes).length ? parseNotes(body.baseNotes) : ["Aged Oud", "Mysore Sandalwood", "Ambergris"],
+        price,
+        originalPrice,
+        discountPercent,
+        stock,
+        sku,
+        rating: 5.0,
+        reviewCount: 0,
+        isFeatured: Boolean(body.isFeatured),
+        isBestSeller: Boolean(body.isBestSeller),
+        isNewArrival: body.isNewArrival !== undefined ? Boolean(body.isNewArrival) : true,
+        isExclusive: Boolean(body.isExclusive),
+        published: body.published !== undefined ? Boolean(body.published) : true,
+        seoTitle: body.seoTitle || `${name} | ZEXORA PERFUME`,
+        seoDescription:
+          body.seoDescription ||
+          `Discover ${name} by ZEXORA PERFUME. Crafted with rare botanicals for lasting sophistication.`,
+        images: rawImages.map((img, idx) => ({
+          id: `img-${Date.now()}-${idx}`,
+          url: img.url,
+          alt: img.alt || `${name} bottle`,
+          sortOrder: idx,
+          isPrimary: idx === 0 || Boolean(img.isPrimary),
+        })),
+        variants: rawVariants.map((v, idx) => ({
+          id: `var-${Date.now()}-${idx}`,
+          sizeLabel: v.sizeLabel,
+          volumeMl: Number(v.volumeMl) || (idx === 0 ? 50 : 100),
+          price: Number(v.price) || price,
+          originalPrice: v.originalPrice ? Number(v.originalPrice) : null,
+          stock: v.stock !== undefined ? Number(v.stock) : stock,
+          sku: v.sku || `${sku}-${idx + 1}`,
+        })),
+        categories: matchedCats.map((c) => ({ id: c.id, name: c.name, slug: c.slug })),
+        reviews: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      state.products.unshift(created);
+      await saveKvState(state);
+      revalidateStorefront(created.slug);
+      return NextResponse.json({ product: created }, { status: 201 });
+    }
+
+    const existingSlug = await prisma.product.findUnique({ where: { slug: baseSlug } });
+    const slug = existingSlug ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}` : baseSlug;
+
+    const skuInput = typeof body.sku === "string" && body.sku.trim() ? body.sku.trim().toUpperCase() : null;
+    const sku = skuInput || `ZEX-${slug.slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+
     if (categoryIds.length === 0) {
       const genderSlug = genderLine.toLowerCase().replace("gift", "gift-collection");
       const cat = await prisma.category.findUnique({ where: { slug: genderSlug } });
@@ -133,7 +206,7 @@ export async function POST(req: NextRequest) {
         editorialStory: body.editorialStory || null,
         fragranceFamily: body.fragranceFamily || "Woody Amber Oriental",
         concentration: body.concentration || "Extrait de Parfum",
-        genderLine,
+        genderLine: genderLine as GenderLine,
         topNotes: parseNotes(body.topNotes).length ? parseNotes(body.topNotes) : ["Calabrian Bergamot", "Saffron"],
         heartNotes: parseNotes(body.heartNotes).length ? parseNotes(body.heartNotes) : ["Centifolia Rose", "Florentine Iris"],
         baseNotes: parseNotes(body.baseNotes).length ? parseNotes(body.baseNotes) : ["Aged Oud", "Mysore Sandalwood", "Ambergris"],

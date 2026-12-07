@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { requireAdmin } from "@/lib/auth";
 import { getSiteSettings } from "@/lib/store-queries";
 import { revalidateStorefront } from "@/lib/revalidate";
@@ -16,6 +17,19 @@ export async function PATCH(req: NextRequest) {
   try {
     const body = await req.json();
     const current = await getSiteSettings();
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const updated = {
+        ...current,
+        ...body,
+        id: "default",
+      };
+      state.settings = updated;
+      await saveKvState(state);
+      revalidateStorefront();
+      return NextResponse.json({ settings: updated });
+    }
 
     const updated = await prisma.siteSettings.upsert({
       where: { id: "default" },

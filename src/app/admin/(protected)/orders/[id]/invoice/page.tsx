@@ -1,7 +1,8 @@
 import React from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 import { getSiteSettings } from "@/lib/store-queries";
 import { formatDateShort, formatPrice } from "@/lib/format";
 import { PrintButton } from "@/components/admin/PrintButton";
@@ -14,13 +15,13 @@ export default async function OrderInvoicePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [order, settings] = await Promise.all([
-    prisma.order.findUnique({
-      where: { id },
-      include: { items: true, payment: true },
-    }),
-    getSiteSettings(),
-  ]);
+  const settings = await getSiteSettings();
+  const order = hasPostgresDatabase()
+    ? await prisma.order.findUnique({
+        where: { id },
+        include: { items: true, payment: true },
+      })
+    : (await getKvState()).orders.find((o) => o.id === id) ?? null;
 
   if (!order) notFound();
 

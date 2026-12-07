@@ -1,10 +1,28 @@
 import React from "react";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 import { AdminCustomersClient } from "@/components/admin/AdminCustomersClient";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminCustomersPage() {
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    const reviews = state.products.flatMap((p) =>
+      (p.reviews || []).map((r) => ({
+        ...r,
+        product: { name: p.name, slug: p.slug },
+      }))
+    );
+    return (
+      <AdminCustomersClient
+        initialCustomers={state.customers}
+        initialReviews={reviews}
+        initialMessages={state.messages}
+      />
+    );
+  }
+
   const [customers, reviews, messages] = await Promise.all([
     prisma.customer.findMany({ orderBy: { totalSpent: "desc" } }),
     prisma.review.findMany({

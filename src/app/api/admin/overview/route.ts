@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, hasUpstashKv } from "@/lib/kv-store";
 import { requireAdmin } from "@/lib/auth";
 import { isCloudinaryConfigured } from "@/lib/storage";
 
@@ -8,6 +9,41 @@ export async function GET() {
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const nonCancelled = state.orders.filter((o) => o.status !== "CANCELLED");
+      const totalRevenue = Number(
+        nonCancelled.reduce((sum, o) => sum + o.totalAmount, 0).toFixed(2)
+      );
+      const pendingOrders = state.orders.filter((o) =>
+        ["PENDING", "CONFIRMED", "PREPARING", "SHIPPED"].includes(o.status)
+      ).length;
+      const completedOrders = state.orders.filter((o) => o.status === "DELIVERED").length;
+      const cancelledOrders = state.orders.filter((o) => o.status === "CANCELLED").length;
+
+      return NextResponse.json({
+        stats: {
+          totalRevenue,
+          totalOrders: state.orders.length,
+          pendingOrders,
+          completedOrders,
+          cancelledOrders,
+          totalProducts: state.products.length,
+          publishedProducts: state.products.filter((p) => p.published).length,
+          lowStockProducts: state.products.filter((p) => p.stock <= 10).length,
+          customersCount: state.customers.length,
+          unreadMessages: state.messages.filter((m) => m.status === "NEW").length,
+          storageMode: isCloudinaryConfigured()
+            ? "CLOUDINARY"
+            : hasUpstashKv()
+            ? "UPSTASH_KV"
+            : "LOCAL",
+        },
+        salesSeries: [],
+        recentTransactions: state.orders.slice(0, 8),
+      });
+    }
+
     const [orders, totalProducts, publishedProducts, lowStockProducts, customersCount, messagesCount] =
       await Promise.all([
         prisma.order.findMany({
@@ -31,7 +67,6 @@ export async function GET() {
     const completedOrders = orders.filter((o) => o.status === "DELIVERED").length;
     const cancelledOrders = orders.filter((o) => o.status === "CANCELLED").length;
 
-    // Last 14 days revenue chart
     const dailyMap = new Map<string, { date: string; revenue: number; orders: number }>();
     for (let i = 13; i >= 0; i--) {
       const d = new Date();

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs/promises";
 import path from "path";
 import { UPLOAD_DIR } from "@/lib/storage";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { kvGetMedia } from "@/lib/kv-store";
 
 export async function GET(
   _req: NextRequest,
@@ -15,11 +16,24 @@ export async function GET(
       return NextResponse.json({ error: "Invalid filename." }, { status: 400 });
     }
 
+    // Check Upstash KV media store first if available
+    const kvMedia = await kvGetMedia(safeName);
+    if (kvMedia) {
+      const buf = Buffer.from(kvMedia.base64Data, "base64");
+      return new NextResponse(buf, {
+        status: 200,
+        headers: {
+          "Content-Type": kvMedia.mimeType,
+          "Cache-Control": "public, max-age=31536000, immutable",
+        },
+      });
+    }
+
     const filePath = path.join(UPLOAD_DIR, safeName);
     const data = await fs.readFile(filePath);
-    const asset = await prisma.mediaAsset.findUnique({
-      where: { filename: safeName },
-    });
+    const asset = hasPostgresDatabase()
+      ? await prisma.mediaAsset.findUnique({ where: { filename: safeName } })
+      : null;
 
     const ext = path.extname(safeName).toLowerCase();
     const fallbackMime =

@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState } from "@/lib/kv-store";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,27 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   ];
 
   try {
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const categoryUrls: MetadataRoute.Sitemap = state.categories
+        .filter((c) => c.published)
+        .map((c) => ({
+          url: `${baseUrl}/collections/${c.slug}`,
+          lastModified: new Date(),
+          changeFrequency: "weekly",
+          priority: 0.85,
+        }));
+      const productUrls: MetadataRoute.Sitemap = state.products
+        .filter((p) => p.published)
+        .map((p) => ({
+          url: `${baseUrl}/products/${p.slug}`,
+          lastModified: new Date(p.updatedAt),
+          changeFrequency: "weekly",
+          priority: 0.9,
+        }));
+      return [...staticRoutes, ...categoryUrls, ...productUrls];
+    }
+
     const [products, categories] = await Promise.all([
       prisma.product.findMany({
         where: { published: true },

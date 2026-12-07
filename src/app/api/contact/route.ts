@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { requireAdmin } from "@/lib/auth";
 
 export async function GET() {
@@ -7,6 +8,10 @@ export async function GET() {
   if (auth.errorResponse) return auth.errorResponse;
 
   try {
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      return NextResponse.json({ messages: state.messages });
+    }
     const messages = await prisma.contactMessage.findMany({
       orderBy: { createdAt: "desc" },
     });
@@ -31,6 +36,23 @@ export async function POST(req: NextRequest) {
         { error: "Name, email, and message are required." },
         { status: 400 }
       );
+    }
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const created = {
+        id: `msg-${Date.now()}`,
+        name,
+        email,
+        phone,
+        subject,
+        message,
+        status: "NEW" as const,
+        createdAt: new Date().toISOString(),
+      };
+      state.messages.unshift(created);
+      await saveKvState(state);
+      return NextResponse.json({ message: created }, { status: 201 });
     }
 
     const created = await prisma.contactMessage.create({

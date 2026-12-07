@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { getAdminSession } from "@/lib/auth";
 import { revalidateStorefront } from "@/lib/revalidate";
 
@@ -25,6 +26,18 @@ export async function GET(req: NextRequest) {
     const productId = searchParams.get("productId");
     const includeAll = searchParams.get("all") === "1";
     const session = includeAll ? await getAdminSession() : null;
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const reviews = state.products
+        .filter((p) => !productId || p.id === productId)
+        .flatMap((p) =>
+          (p.reviews || [])
+            .filter((r) => session || r.approved)
+            .map((r) => ({ ...r, product: { id: p.id, name: p.name, slug: p.slug } }))
+        );
+      return NextResponse.json({ reviews });
+    }
 
     const reviews = await prisma.review.findMany({
       where: {
@@ -59,6 +72,32 @@ export async function POST(req: NextRequest) {
         { error: "Name, headline, and review commentary are required." },
         { status: 400 }
       );
+    }
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const product = state.products.find((p) => p.id === productId);
+      if (!product) return NextResponse.json({ error: "Product not found." }, { status: 404 });
+      const review = {
+        id: `rev-${Date.now()}`,
+        productId,
+        authorName,
+        rating,
+        title,
+        comment,
+        verified: true,
+        approved: true,
+        createdAt: new Date().toISOString(),
+      };
+      product.reviews = [review, ...(product.reviews || [])];
+      const approved = product.reviews.filter((r) => r.approved);
+      product.reviewCount = approved.length;
+      product.rating = approved.length
+        ? Number((approved.reduce((s, r) => s + r.rating, 0) / approved.length).toFixed(1))
+        : 5.0;
+      await saveKvState(state);
+      revalidateStorefront(product.slug);
+      return NextResponse.json({ review }, { status: 201 });
     }
 
     const product = await prisma.product.findUnique({ where: { id: productId } });

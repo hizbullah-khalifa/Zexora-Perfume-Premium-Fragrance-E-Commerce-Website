@@ -1,4 +1,6 @@
-import { prisma } from "./prisma";
+import { hasPostgresDatabase, prisma } from "./prisma";
+import { getKvState } from "./kv-store";
+import { DEFAULT_SITE_SETTINGS } from "./seed-catalog";
 import type {
   BannerDTO,
   CategorySummaryDTO,
@@ -7,80 +9,75 @@ import type {
 } from "./types";
 import { GenderLine, Prisma } from "@prisma/client";
 
-const DEFAULT_SETTINGS: SiteSettingsDTO = {
-  id: "default",
-  brandName: "ZEXORA PERFUME",
-  tagline: "Discover Your Signature Scent.",
-  creativeCredit: "Website crafted by Hizbullah Khalifa.",
-  heroHeadline: "THE ART OF AN UNFORGETTABLE SCENT.",
-  heroSubheadline:
-    "Discover exceptional fragrances that define your personality, elevate your presence, and leave a lasting impression.",
-  heroImageUrl: "/images/hero-obsidian-gold.jpg",
-  storyHeadline: "MORE THAN A FRAGRANCE. IT'S YOUR IDENTITY.",
-  storySubheadline: "THE MAISON ZEXORA",
-  storyBody:
-    "Born from a reverence for rare botanical absolutes and architectural minimalism, ZEXORA PERFUME composes extraits of remarkable depth and endurance.",
-  storyImageUrl: "/images/brand-story-atelier.jpg",
-  atelierLocation: "Grasse & Lahore Atelier",
-  contactEmail: "concierge@zexora.pk",
-  contactPhone: "+92 300 5550194",
-  contactAddress: "MM Alam Road, Gulberg III, Lahore, Pakistan",
-  boutiqueHours: "Mon – Sat: 11:00 AM – 10:00 PM | Sun: 2:00 PM – 9:00 PM",
-  instagramUrl: "https://instagram.com/zexoraperfume",
-  whatsappNumber: "+923005550194",
-  currencySymbol: "PKR ",
-  currencyCode: "PKR",
-  freeShippingThreshold: 15000,
-  standardShippingRate: 500,
-  taxRatePercent: 0,
-  codEnabled: true,
-  onlineCardEnabled: true,
-  bankTransferEnabled: true,
-  bankInstructions:
-    "ZEXORA Maison Pakistan — Meezan Bank IBAN PK00MEZN0002810104559812. Reference your Order Number.",
-  storageProvider: "LOCAL",
-  seoTitle: "ZEXORA PERFUME Pakistan | Discover Your Signature Scent",
-  seoDescription:
-    "Haute parfumerie crafted with rare oud, aged sandalwood, and French absolutes. Explore ZEXORA luxury fragrances for Men and Women across Pakistan.",
-  seoKeywords:
-    "ZEXORA PERFUME, luxury fragrance, niche parfum, oud perfume, signature scent",
-  ogImageUrl: "/images/hero-obsidian-gold.jpg",
-};
-
 export async function getSiteSettings(): Promise<SiteSettingsDTO> {
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    return state.settings;
+  }
   try {
     const settings = await prisma.siteSettings.findUnique({
       where: { id: "default" },
     });
-    if (!settings) return DEFAULT_SETTINGS;
+    if (!settings) return DEFAULT_SITE_SETTINGS;
     return settings;
   } catch {
-    return DEFAULT_SETTINGS;
+    return DEFAULT_SITE_SETTINGS;
   }
 }
 
 export async function getCollections(includeUnpublished = false): Promise<CategorySummaryDTO[]> {
-  const categories = await prisma.category.findMany({
-    where: includeUnpublished ? undefined : { published: true },
-    orderBy: { displayOrder: "asc" },
-    include: {
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    const list = state.categories
+      .filter((c) => includeUnpublished || c.published)
+      .sort((a, b) => a.displayOrder - b.displayOrder);
+    return list.map((c) => ({
+      ...c,
       _count: {
-        select: {
-          products: {
-            where: { published: true },
+        products: state.products.filter(
+          (p) => p.published && p.categories.some((pc) => pc.slug === c.slug)
+        ).length,
+      },
+    }));
+  }
+
+  try {
+    const categories = await prisma.category.findMany({
+      where: includeUnpublished ? undefined : { published: true },
+      orderBy: { displayOrder: "asc" },
+      include: {
+        _count: {
+          select: {
+            products: {
+              where: { published: true },
+            },
           },
         },
       },
-    },
-  });
-  return categories;
+    });
+    return categories;
+  } catch {
+    const state = await getKvState();
+    return state.categories;
+  }
 }
 
 export async function getActiveBanners(): Promise<BannerDTO[]> {
-  return prisma.banner.findMany({
-    where: { active: true },
-    orderBy: { sortOrder: "asc" },
-  });
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    return state.banners
+      .filter((b) => b.active)
+      .sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+  try {
+    return await prisma.banner.findMany({
+      where: { active: true },
+      orderBy: { sortOrder: "asc" },
+    });
+  } catch {
+    const state = await getKvState();
+    return state.banners.filter((b) => b.active);
+  }
 }
 
 type ProductWithRelations = Prisma.ProductGetPayload<{
@@ -167,9 +164,81 @@ export interface ProductQueryOptions {
   limit?: number;
 }
 
+function filterKvProducts(all: ProductDTO[], options: ProductQueryOptions): ProductDTO[] {
+  let list = all.filter((p) => {
+    if (!options.includeUnpublished && !p.published) return false;
+    if (options.q) {
+      const q = options.q.trim().toLowerCase();
+      const hay = [
+        p.name,
+        p.subtitle || "",
+        p.fragranceFamily,
+        p.description,
+        ...p.topNotes,
+        ...p.heartNotes,
+        ...p.baseNotes,
+      ]
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (options.gender && ["MEN", "WOMEN", "GIFT"].includes(options.gender.toUpperCase())) {
+      if (p.genderLine !== options.gender.toUpperCase()) return false;
+    }
+    if (options.category && options.category !== "all") {
+      if (options.category === "best-sellers") {
+        if (!p.isBestSeller && !p.categories.some((c) => c.slug === "best-sellers")) return false;
+      } else if (options.category === "new-arrivals") {
+        if (!p.isNewArrival && !p.categories.some((c) => c.slug === "new-arrivals")) return false;
+      } else if (options.category === "exclusive-luxury") {
+        if (!p.isExclusive && !p.categories.some((c) => c.slug === "exclusive-luxury")) return false;
+      } else if (!p.categories.some((c) => c.slug === options.category)) {
+        return false;
+      }
+    }
+    if (options.featured && !p.isFeatured) return false;
+    if (options.bestSeller && !p.isBestSeller) return false;
+    if (options.newArrival && !p.isNewArrival) return false;
+    if (options.exclusive && !p.isExclusive) return false;
+    if (options.minPrice !== undefined && !Number.isNaN(options.minPrice) && p.price < options.minPrice) {
+      return false;
+    }
+    if (options.maxPrice !== undefined && !Number.isNaN(options.maxPrice) && p.price > options.maxPrice) {
+      return false;
+    }
+    return true;
+  });
+
+  list = [...list];
+  switch (options.sort) {
+    case "price-asc":
+      list.sort((a, b) => a.price - b.price);
+      break;
+    case "price-desc":
+      list.sort((a, b) => b.price - a.price);
+      break;
+    case "rating":
+      list.sort((a, b) => b.rating - a.rating);
+      break;
+    case "newest":
+      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      break;
+    default:
+      list.sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured));
+      break;
+  }
+
+  return options.limit ? list.slice(0, options.limit) : list;
+}
+
 export async function getProducts(
   options: ProductQueryOptions = {}
 ): Promise<ProductDTO[]> {
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    return filterKvProducts(state.products, options);
+  }
+
   const where: Prisma.ProductWhereInput = {};
 
   if (!options.includeUnpublished) {
@@ -261,76 +330,107 @@ export async function getProducts(
       break;
   }
 
-  const products = await prisma.product.findMany({
-    where,
-    orderBy: [orderBy, { createdAt: "desc" }],
-    take: options.limit,
-    include: {
-      images: { orderBy: { sortOrder: "asc" } },
-      variants: { orderBy: { volumeMl: "asc" } },
-      categories: { select: { id: true, name: true, slug: true } },
-    },
-  });
-
-  return products.map(mapProduct);
-}
-
-export async function getProductBySlug(slug: string): Promise<ProductDTO | null> {
-  const product = await prisma.product.findUnique({
-    where: { slug },
-    include: {
-      images: { orderBy: { sortOrder: "asc" } },
-      variants: { orderBy: { volumeMl: "asc" } },
-      categories: { select: { id: true, name: true, slug: true } },
-      reviews: {
-        where: { approved: true },
-        orderBy: { createdAt: "desc" },
-      },
-    },
-  });
-  if (!product) return null;
-  return mapProduct(product);
-}
-
-export async function getRelatedProducts(
-  product: ProductDTO,
-  limit = 4
-): Promise<ProductDTO[]> {
-  const related = await prisma.product.findMany({
-    where: {
-      published: true,
-      id: { not: product.id },
-      OR: [
-        { genderLine: product.genderLine },
-        { fragranceFamily: product.fragranceFamily },
-      ],
-    },
-    take: limit,
-    orderBy: { isFeatured: "desc" },
-    include: {
-      images: { orderBy: { sortOrder: "asc" } },
-      variants: { orderBy: { volumeMl: "asc" } },
-      categories: { select: { id: true, name: true, slug: true } },
-    },
-  });
-
-  if (related.length < limit) {
-    const existingIds = new Set([product.id, ...related.map((r) => r.id)]);
-    const more = await prisma.product.findMany({
-      where: {
-        published: true,
-        id: { notIn: Array.from(existingIds) },
-      },
-      take: limit - related.length,
-      orderBy: { isBestSeller: "desc" },
+  try {
+    const products = await prisma.product.findMany({
+      where,
+      orderBy: [orderBy, { createdAt: "desc" }],
+      take: options.limit,
       include: {
         images: { orderBy: { sortOrder: "asc" } },
         variants: { orderBy: { volumeMl: "asc" } },
         categories: { select: { id: true, name: true, slug: true } },
       },
     });
-    return [...related, ...more].map(mapProduct);
+    return products.map(mapProduct);
+  } catch {
+    const state = await getKvState();
+    return filterKvProducts(state.products, options);
+  }
+}
+
+export async function getProductBySlug(slug: string): Promise<ProductDTO | null> {
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    return state.products.find((p) => p.slug === slug) || null;
   }
 
-  return related.map(mapProduct);
+  try {
+    const product = await prisma.product.findUnique({
+      where: { slug },
+      include: {
+        images: { orderBy: { sortOrder: "asc" } },
+        variants: { orderBy: { volumeMl: "asc" } },
+        categories: { select: { id: true, name: true, slug: true } },
+        reviews: {
+          where: { approved: true },
+          orderBy: { createdAt: "desc" },
+        },
+      },
+    });
+    if (!product) return null;
+    return mapProduct(product);
+  } catch {
+    const state = await getKvState();
+    return state.products.find((p) => p.slug === slug) || null;
+  }
+}
+
+export async function getRelatedProducts(
+  product: ProductDTO,
+  limit = 4
+): Promise<ProductDTO[]> {
+  if (!hasPostgresDatabase()) {
+    const state = await getKvState();
+    const others = state.products.filter((p) => p.published && p.id !== product.id);
+    const matching = others.filter(
+      (p) =>
+        p.genderLine === product.genderLine ||
+        p.fragranceFamily === product.fragranceFamily
+    );
+    const merged = [...matching, ...others.filter((o) => !matching.includes(o))];
+    return merged.slice(0, limit);
+  }
+
+  try {
+    const related = await prisma.product.findMany({
+      where: {
+        published: true,
+        id: { not: product.id },
+        OR: [
+          { genderLine: product.genderLine },
+          { fragranceFamily: product.fragranceFamily },
+        ],
+      },
+      take: limit,
+      orderBy: { isFeatured: "desc" },
+      include: {
+        images: { orderBy: { sortOrder: "asc" } },
+        variants: { orderBy: { volumeMl: "asc" } },
+        categories: { select: { id: true, name: true, slug: true } },
+      },
+    });
+
+    if (related.length < limit) {
+      const existingIds = new Set([product.id, ...related.map((r) => r.id)]);
+      const more = await prisma.product.findMany({
+        where: {
+          published: true,
+          id: { notIn: Array.from(existingIds) },
+        },
+        take: limit - related.length,
+        orderBy: { isBestSeller: "desc" },
+        include: {
+          images: { orderBy: { sortOrder: "asc" } },
+          variants: { orderBy: { volumeMl: "asc" } },
+          categories: { select: { id: true, name: true, slug: true } },
+        },
+      });
+      return [...related, ...more].map(mapProduct);
+    }
+
+    return related.map(mapProduct);
+  } catch {
+    const state = await getKvState();
+    return state.products.filter((p) => p.published && p.id !== product.id).slice(0, limit);
+  }
 }

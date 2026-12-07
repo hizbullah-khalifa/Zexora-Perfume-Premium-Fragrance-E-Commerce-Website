@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { getAdminSession, requireAdmin } from "@/lib/auth";
 import { revalidateStorefront } from "@/lib/revalidate";
 import { BannerPlacement } from "@prisma/client";
@@ -9,6 +10,14 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const all = searchParams.get("all") === "1";
     const session = all ? await getAdminSession() : null;
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const banners = state.banners
+        .filter((b) => (all && session ? true : b.active))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      return NextResponse.json({ banners });
+    }
 
     const banners = await prisma.banner.findMany({
       where: all && session ? undefined : { active: true },
@@ -35,8 +44,30 @@ export async function POST(req: NextRequest) {
 
     const placement =
       body.placement && ["HERO", "COLLECTION", "PROMO"].includes(String(body.placement))
-        ? (String(body.placement) as BannerPlacement)
-        : BannerPlacement.HERO;
+        ? (String(body.placement) as "HERO" | "COLLECTION" | "PROMO")
+        : "HERO";
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const banner = {
+        id: `ban-${Date.now()}`,
+        title,
+        subtitle: body.subtitle || null,
+        badge: body.badge || null,
+        ctaText: body.ctaText || null,
+        ctaLink: body.ctaLink || "/shop",
+        secondaryCtaText: body.secondaryCtaText || null,
+        secondaryCtaLink: body.secondaryCtaLink || null,
+        imageUrl,
+        placement,
+        active: body.active !== undefined ? Boolean(body.active) : true,
+        sortOrder: Number(body.sortOrder) || 0,
+      };
+      state.banners.push(banner);
+      await saveKvState(state);
+      revalidateStorefront();
+      return NextResponse.json({ banner }, { status: 201 });
+    }
 
     const banner = await prisma.banner.create({
       data: {
@@ -48,7 +79,7 @@ export async function POST(req: NextRequest) {
         secondaryCtaText: body.secondaryCtaText || null,
         secondaryCtaLink: body.secondaryCtaLink || null,
         imageUrl,
-        placement,
+        placement: placement as BannerPlacement,
         active: body.active !== undefined ? Boolean(body.active) : true,
         sortOrder: Number(body.sortOrder) || 0,
       },

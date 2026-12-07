@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { hasPostgresDatabase, prisma } from "@/lib/prisma";
+import { getKvState, saveKvState } from "@/lib/kv-store";
 import { requireAdmin } from "@/lib/auth";
 import { ContactStatus } from "@prisma/client";
 
@@ -17,6 +18,16 @@ export async function PATCH(
       body.status && ["NEW", "READ", "REPLIED"].includes(body.status)
         ? (body.status as ContactStatus)
         : ContactStatus.READ;
+
+    if (!hasPostgresDatabase()) {
+      const state = await getKvState();
+      const msg = state.messages.find((m) => m.id === id);
+      if (!msg) return NextResponse.json({ error: "Not found" }, { status: 404 });
+      msg.status = status;
+      await saveKvState(state);
+      return NextResponse.json({ message: msg });
+    }
+
     const message = await prisma.contactMessage.update({
       where: { id },
       data: { status },
