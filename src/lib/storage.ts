@@ -3,7 +3,9 @@ import fs from "fs/promises";
 import path from "path";
 import { prisma } from "./prisma";
 
-export const UPLOAD_DIR = path.join(process.cwd(), "uploads");
+export const UPLOAD_DIR = process.env.VERCEL
+  ? path.join("/tmp", "zexora-uploads")
+  : path.join(process.cwd(), "uploads");
 
 export interface UploadedImageResult {
   url: string;
