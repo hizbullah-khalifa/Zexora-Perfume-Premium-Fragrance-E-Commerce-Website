@@ -33,6 +33,9 @@ export async function generateMetadata(): Promise<Metadata> {
     alternates: {
       canonical: "/",
     },
+    verification: {
+      google: "TxgSXLMu5zlf3ihJNr8psrStRSXph5Kt7q3DZV7O0_U",
+    },
     openGraph: {
       type: "website",
       siteName: settings.brandName,
