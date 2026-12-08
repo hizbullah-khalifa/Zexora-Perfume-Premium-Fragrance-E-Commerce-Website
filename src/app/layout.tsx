@@ -18,18 +18,34 @@ const manrope = Manrope({
   display: "swap",
 });
 
+// "ZEXORA PERFUME" or "zexora perfume" -> "Zexora Perfume"
+function toTitleCase(text: string) {
+  return text
+    .toLowerCase()
+    .split(" ")
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 export async function generateMetadata(): Promise<Metadata> {
   const settings = await getSiteSettings();
   const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+  const brandName = toTitleCase(settings.brandName);
 
   return {
     metadataBase: new URL(baseUrl),
     title: {
       default: settings.seoTitle,
-      template: `%s | ${settings.brandName}`,
+      template: `%s | ${brandName}`,
     },
     description: settings.seoDescription,
     keywords: settings.seoKeywords.split(",").map((k) => k.trim()),
+    icons: {
+      icon: [{ url: "/logo.png", type: "image/png" }],
+      shortcut: "/logo.png",
+      apple: "/logo.png",
+    },
     alternates: {
       canonical: "/",
     },
@@ -38,7 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
     },
     openGraph: {
       type: "website",
-      siteName: settings.brandName,
+      siteName: brandName,
       title: settings.seoTitle,
       description: settings.seoDescription,
       images: [
@@ -46,7 +62,7 @@ export async function generateMetadata(): Promise<Metadata> {
           url: settings.ogImageUrl || "/images/hero-obsidian-gold.jpg",
           width: 1408,
           height: 768,
-          alt: settings.brandName,
+          alt: brandName,
         },
       ],
     },
