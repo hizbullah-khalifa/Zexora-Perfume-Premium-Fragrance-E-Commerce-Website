@@ -4,6 +4,10 @@ import "./globals.css";
 import { getSiteSettings } from "@/lib/store-queries";
 import { StoreProvider } from "@/components/providers/StoreProvider";
 
+// Reads settings from the store on every request, so skip static pre-rendering.
+// This also removes the DYNAMIC_SERVER_USAGE errors from the build log.
+export const dynamic = "force-dynamic";
+
 const playfair = Playfair_Display({
   variable: "--font-playfair",
   subsets: ["latin"],
@@ -17,6 +21,10 @@ const manrope = Manrope({
   weight: ["300", "400", "500", "600", "700"],
   display: "swap",
 });
+
+// Change the number to force browsers to reload the favicon after you replace logo.png
+const ICON_VERSION = "2";
+const ICON_URL = `/logo.png?v=${ICON_VERSION}`;
 
 // "ZEXORA PERFUME" or "zexora perfume" -> "Zexora Perfume"
 function toTitleCase(text: string) {
@@ -42,9 +50,9 @@ export async function generateMetadata(): Promise<Metadata> {
     description: settings.seoDescription,
     keywords: settings.seoKeywords.split(",").map((k) => k.trim()),
     icons: {
-      icon: [{ url: "/logo.png", type: "image/png" }],
-      shortcut: "/logo.png",
-      apple: "/logo.png",
+      icon: [{ url: ICON_URL, type: "image/png" }],
+      shortcut: ICON_URL,
+      apple: ICON_URL,
     },
     alternates: {
       canonical: "/",
