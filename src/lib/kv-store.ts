@@ -85,7 +85,10 @@ async function kvCommand<T = unknown>(args: unknown[]): Promise<T | null> {
 }
 
 function buildInitialState(): KvDatabaseState {
-  const defaultHash = bcrypt.hashSync("ZexoraAdmin2026!", 10);
+  // Set ADMIN_INITIAL_PASSWORD in Vercel to avoid a password in source code.
+  const initialPassword =
+    process.env.ADMIN_INITIAL_PASSWORD || "ZexoraAdmin2026!";
+  const defaultHash = bcrypt.hashSync(initialPassword, 10);
   const customers: KvCustomerRecord[] = INITIAL_ORDERS.map((o) => ({
     id: o.customerId || `cust-${o.id}`,
     fullName: o.customerName,
@@ -117,19 +120,35 @@ function buildInitialState(): KvDatabaseState {
   };
 }
 
+// Next.js signals "this route must be dynamic" by throwing an error with this
+// digest. It must pass through instead of being caught and logged.
+function isNextDynamicError(err: unknown): boolean {
+  const digest = (err as { digest?: unknown } | null)?.digest;
+  return (
+    typeof digest === "string" && digest.startsWith("DYNAMIC_SERVER_USAGE")
+  );
+}
+
 let inMemoryFallback: KvDatabaseState | null = null;
+let lastKvReadFailed = false;
 
 export async function getKvState(): Promise<KvDatabaseState> {
   if (hasUpstashKv()) {
     try {
       const raw = await kvCommand<string | null>(["GET", KV_STATE_KEY]);
       if (raw && typeof raw === "string") {
+        lastKvReadFailed = false;
         return JSON.parse(raw) as KvDatabaseState;
       }
       const seeded = buildInitialState();
       await kvCommand(["SET", KV_STATE_KEY, JSON.stringify(seeded)]);
+      lastKvReadFailed = false;
       return seeded;
     } catch (err) {
+      // Let Next.js handle its own dynamic-rendering signal.
+      if (isNextDynamicError(err)) throw err;
+
+      lastKvReadFailed = true;
       console.error("Upstash KV read error, falling back to memory:", err);
     }
   }
@@ -141,6 +160,13 @@ export async function getKvState(): Promise<KvDatabaseState> {
 }
 
 export async function saveKvState(state: KvDatabaseState): Promise<void> {
+  // If the last read failed, `state` is seed data, not your real data.
+  // Saving it would overwrite real products and orders in Upstash.
+  if (hasUpstashKv() && lastKvReadFailed) {
+    throw new Error(
+      "Upstash read failed earlier; refusing to save so real data isn't overwritten. Try again."
+    );
+  }
   inMemoryFallback = state;
   if (hasUpstashKv()) {
     await kvCommand(["SET", KV_STATE_KEY, JSON.stringify(state)]);
